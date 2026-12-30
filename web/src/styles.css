@@ -1,0 +1,27 @@
+@import "@fontsource-variable/inter/standard.css";
+@import "tailwindcss" source(none);
+@import "./fluid.css";
+@source "./";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --font-sans: "Inter Variable", system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-border: var(--border);
+  --color-accent: var(--hover);
+  --color-destructive: var(--destructive);
+}
+
+:root {
+  color-scheme: dark;
+  --background: #0a0a0a;
+  --foreground: #fafafa;
+  --muted: rgb(255 255 255 / 0.06);
+  --muted-foreground: #ababab;
+  --border: rgb(255 255 255 / 0.11);
+  --accent: var(--hover);
+  --destructive: #ff8983;
+}

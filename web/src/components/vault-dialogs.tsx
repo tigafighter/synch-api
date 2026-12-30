@@ -1,0 +1,281 @@
+import { DialogTitle, DialogFooter } from "@/components/ui/dialog";
+import { Banner, BannerDescription } from "@/components/ui/banner";
+import { Field, FieldLabel, FieldError } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Button } from "@/components/ui/button";
+import { useState, type SubmitEvent } from "react";
+import { BusyButton, Modal } from "./common";
+import { ApiError, request } from "../lib/api";
+import { cn } from "@/lib/utils";
+import { typeClass } from "@/lib/size-context";
+import type { Translator } from "../lib/i18n";
+import type { Vault, DeletionStatus } from "../pages/vaults";
+
+export const loadVaultCrypto = () => import("../../vendor/vault-crypto.js");
+const passwordErrors = {
+  required: "passwordRequired",
+  outer_spaces: "passwordOuterSpaces",
+  min_length: "passwordMinLength",
+  max_length: "passwordMaxLength",
+  too_weak: "passwordTooWeak",
+  repeated_character: "passwordRepeatedCharacter",
+  simple_sequence: "passwordSimpleSequence",
+} as const;
+
+interface DialogProps {
+  t: Translator<"vaults">;
+  onClose: () => void;
+  onSuccess: (name: string) => void;
+}
+
+export function CreateVaultDialog({
+  t,
+  organizationId,
+  onClose,
+  onSuccess,
+}: DialogProps & { organizationId: string }) {
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      setError(t("nameRequired"));
+      return;
+    }
+    setBusy(true);
+    setError("");
+    try {
+      let vaultCrypto: Awaited<ReturnType<typeof loadVaultCrypto>>;
+      try {
+        vaultCrypto = await loadVaultCrypto();
+      } catch {
+        setError(t("cryptoLoadFailed"));
+        return;
+      }
+      const validation = vaultCrypto.validateVaultPassword(password);
+      if (!validation.ok) {
+        setError(
+          t(passwordErrors[validation.code], { count: validation.count ?? "" }),
+        );
+        return;
+      }
+      if (password !== confirmation) {
+        setError(t("passwordMismatch"));
+        return;
+      }
+      // Production-strength Argon2id and key wrapping run only in the browser.
+      const { envelope, remoteVaultKey } =
+        await vaultCrypto.createPasswordWrappedRemoteVaultKey(password);
+      remoteVaultKey.fill(0);
+      await request("/v1/vaults", {
+        method: "POST",
+        fallback: t("unableToCreateVault"),
+        body: {
+          name: trimmedName,
+          organizationId,
+          initialWrapper: { kind: "password", envelope },
+        },
+      });
+      setPassword("");
+      setConfirmation("");
+      onSuccess(trimmedName);
+    } catch (error) {
+      setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      id="create-dialog"
+      title={t("createTitle")}
+      busy={busy}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(event) => {
+          void submit(event);
+        }}
+      >
+        <div className="mb-4 grid min-w-0 gap-3">
+          <div className="grid gap-1.5 pr-7">
+            <DialogTitle>{t("createTitle")}</DialogTitle>
+            <p className={cn(typeClass("body", "compact"), "text-muted-foreground")}>
+              {t("createIntro")}
+            </p>
+          </div>
+          <div className="flex flex-col gap-3">
+            <Field>
+              <FieldLabel htmlFor="create-name">
+                {t("createNameLabel")}
+              </FieldLabel>
+              <Input
+                id="create-name"
+                autoComplete="off"
+                autoFocus
+                value={name}
+                disabled={busy}
+                onChange={(event) => {
+                  setName(event.target.value);
+                  setError("");
+                }}
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="create-password">
+                {t("createPasswordLabel")}
+              </FieldLabel>
+              <Input
+                id="create-password"
+                aria-describedby="create-password-hint"
+                type="password"
+                autoComplete="new-password"
+                value={password}
+                disabled={busy}
+                onChange={(event) => {
+                  setPassword(event.target.value);
+                  setError("");
+                }}
+              />
+              <p id="create-password-hint" className={cn(typeClass("caption", "compact"), "text-muted-foreground")}>
+                {t("createPasswordHint")}
+              </p>
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="create-password-confirm">
+                {t("createConfirmPasswordLabel")}
+              </FieldLabel>
+              <Input
+                id="create-password-confirm"
+                type="password"
+                autoComplete="new-password"
+                value={confirmation}
+                disabled={busy}
+                onChange={(event) => {
+                  setConfirmation(event.target.value);
+                  setError("");
+                }}
+              />
+            </Field>
+            {error && <FieldError id="create-error">{error}</FieldError>}
+          </div>
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="tertiary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t("cancel")}
+          </Button>
+          <BusyButton
+            busy={busy}
+            id="confirm-create"
+            type="submit"
+            variant="primary"
+            disabled={busy || !name.trim() || !password || !confirmation}
+          >
+            {t(busy ? "creating" : "createConfirm")}
+          </BusyButton>
+        </DialogFooter>
+      </form>
+    </Modal>
+  );
+}
+
+export function DeleteVaultDialog({
+  t,
+  vault,
+  onClose,
+  onSuccess,
+}: Omit<DialogProps, "onSuccess"> & {
+  vault: Vault;
+  onSuccess: (name: string, status: DeletionStatus) => void;
+}) {
+  const [confirmation, setConfirmation] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy || confirmation !== vault.name) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await request<{ vault: { deletionStatus: DeletionStatus } }>(`/v1/vaults/${encodeURIComponent(vault.id)}`, {
+        method: "DELETE",
+        fallback: t("unableToDeleteVault"),
+      });
+      onSuccess(vault.name, result.vault.deletionStatus);
+    } catch (error) {
+      setError(error instanceof ApiError ? error.message : t("apiUnavailable"));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      id="delete-dialog"
+      title={t("deleteTitle")}
+      busy={busy}
+      onClose={onClose}
+    >
+      <form
+        onSubmit={(event) => {
+          void submit(event);
+        }}
+      >
+        <div className="mb-4 grid min-w-0 gap-3">
+          <div className="pr-7">
+            <DialogTitle>{t("deleteTitle")}</DialogTitle>
+          </div>
+          <Banner status="error" contrast="low" size="compact">
+            <BannerDescription>
+              {t("deleteCopy", { name: vault.name })}
+            </BannerDescription>
+          </Banner>
+          <Field>
+            <FieldLabel htmlFor="confirm-name">{t("confirmLabel")}</FieldLabel>
+            <Input
+              id="confirm-name"
+              autoComplete="off"
+              autoFocus
+              disabled={busy}
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+          </Field>
+          {error && <FieldError>{error}</FieldError>}
+        </div>
+        <DialogFooter>
+          <Button
+            type="button"
+            variant="tertiary"
+            disabled={busy}
+            onClick={onClose}
+          >
+            {t("cancel")}
+          </Button>
+          <BusyButton
+            busy={busy}
+            id="confirm-delete"
+            type="submit"
+            variant="destructive"
+            disabled={busy || confirmation !== vault.name}
+          >
+            {t(busy ? "deleting" : "deletePermanently")}
+          </BusyButton>
+        </DialogFooter>
+      </form>
+    </Modal>
+  );
+}

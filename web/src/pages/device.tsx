@@ -1,0 +1,213 @@
+import { ArrowUpRight, Check, CheckCircle } from "@untitledui/icons";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { useEffect, useState } from "react";
+import {
+  BusyButton,
+  PageHeader,
+  Spinner,
+  Status,
+  type StatusValue,
+} from "../components/common";
+import { ApiError, errorMessage, getSession, request } from "../lib/api";
+import { signIn, supportedReturnUri } from "../lib/navigation";
+import { cn } from "@/lib/utils";
+import { useShape } from "@/lib/shape-context";
+import { Elevated } from "@/lib/elevated";
+import { typeClass } from "@/lib/size-context";
+import type { PageProps } from "../lib/i18n";
+
+export function DevicePage({ t, locale }: PageProps<"device">) {
+  const shape = useShape();
+  const [params] = useState(() => new URLSearchParams(location.search));
+  const code = (params.get("user_code") ?? "")
+    .trim()
+    .replaceAll("-", "")
+    .toUpperCase();
+  const displayCode =
+    code.length === 8 ? `${code.slice(0, 4)}-${code.slice(4)}` : code;
+  const returnUri = supportedReturnUri(params.get("return_uri"));
+  const [identity, setIdentity] = useState("");
+  const [deviceStatus, setDeviceStatus] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<StatusValue>({
+    message: t("checkingSession"),
+  });
+
+  useEffect(() => {
+    const controller = new AbortController();
+    async function initialize() {
+      try {
+        const session = await getSession(
+          t("unableToCheckSession"),
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        const account = session?.user?.email || session?.user?.name;
+        if (!account) {
+          signIn(locale);
+          return;
+        }
+        setIdentity(t("loggedInAs", { account }));
+        if (!code) {
+          setStatus({ message: t("openFromObsidian") });
+          return;
+        }
+        setStatus({ message: t("checkingDevice") });
+        const result = await request<{ status: string }>(
+          `/v1/auth/device?user_code=${encodeURIComponent(code)}`,
+          { fallback: t("invalidCode"), signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        setDeviceStatus(result.status);
+        setStatus(
+          result.status === "approved"
+            ? { message: t("approved"), tone: "success" }
+            : result.status === "denied"
+              ? { message: t("denied"), tone: "error" }
+              : result.status === "pending"
+                ? { message: t("hint") }
+                : { message: t("invalidOrConsumed"), tone: "error" },
+        );
+      } catch (error) {
+        if (!controller.signal.aborted)
+          setStatus({
+            message: errorMessage(error, t("unableToLoad")),
+            tone: "error",
+          });
+      }
+    }
+    void initialize();
+    return () => controller.abort();
+  }, [code, locale, t]);
+
+  async function decide(decision: "approve" | "deny") {
+    if (busy || !code || deviceStatus !== "pending") return;
+    setBusy(true);
+    setStatus({ message: t(decision === "approve" ? "approving" : "denying") });
+    try {
+      await request(`/v1/auth/device/${decision}`, {
+        method: "POST",
+        body: { userCode: code },
+        fallback: t("unableToUpdate"),
+      });
+      setDeviceStatus(decision === "approve" ? "approved" : "denied");
+      setStatus({
+        message: t(decision === "approve" ? "approved" : "denied"),
+        tone: decision === "approve" ? "success" : "error",
+      });
+    } catch (error) {
+      setStatus({
+        message:
+          error instanceof ApiError
+            ? error.message
+            : t("apiUnavailableWithHint"),
+        tone: "error",
+      });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const checking = !deviceStatus && !status.tone && Boolean(!identity || code);
+
+  return (
+    <main className="mx-auto flex w-full min-w-0 flex-1 flex-col px-4 sm:px-6 max-w-[432px] justify-center py-8 sm:py-12">
+      <PageHeader title={t("title")} />
+      <div className="grid gap-3">
+        {identity && (
+          <Elevated
+            offset={1}
+            shadowLevel={2}
+            className={cn(
+              shape.item,
+              "flex flex-wrap items-center justify-between gap-2 px-3 py-2",
+            )}
+          >
+            <p
+              id="identity"
+              className={cn(
+                typeClass("body", "compact"),
+                "flex min-w-0 items-center gap-2 wrap-anywhere text-foreground",
+              )}
+            >
+              <CheckCircle
+                width={15}
+                height={15}
+                strokeWidth={1.75}
+                className="shrink-0 text-[color:var(--success)]"
+                aria-hidden="true"
+              />
+              <span>{identity}</span>
+            </p>
+            {displayCode && (
+              <Badge>{displayCode}</Badge>
+            )}
+          </Elevated>
+        )}
+
+        <Status {...status} />
+
+        {checking && (
+          <div className="flex items-center justify-center py-1" aria-hidden="true">
+            <Spinner />
+          </div>
+        )}
+
+        {deviceStatus === "pending" && (
+          <div
+            id="approval-panel"
+            className="grid gap-2.5 pt-1 sm:grid-cols-2"
+          >
+            <BusyButton
+              id="approve-button"
+              busy={busy}
+              type="button"
+              variant="primary"
+              leadingIcon={Check}
+              className="w-full"
+              disabled={busy}
+              onClick={() => void decide("approve")}
+            >
+              {t("approve")}
+            </BusyButton>
+            <Button
+              id="deny-button"
+              type="button"
+              variant="tertiary"
+              className="w-full"
+              disabled={busy}
+              onClick={() => void decide("deny")}
+            >
+              {t("deny")}
+            </Button>
+          </div>
+        )}
+
+        {deviceStatus === "approved" && returnUri && (
+          <div id="return-panel" className="grid gap-2.5 pt-1">
+            <Button
+              variant="primary"
+              trailingIcon={ArrowUpRight}
+              asChild
+              className="w-full"
+            >
+              <a id="return-button" href={returnUri}>
+                {t("returnToObsidian")}
+              </a>
+            </Button>
+            <p
+              className={cn(
+                typeClass("caption", "compact"),
+                "text-center text-muted-foreground",
+              )}
+            >
+              {t("returnHint")}
+            </p>
+          </div>
+        )}
+      </div>
+
+    </main>
+  );
+}
