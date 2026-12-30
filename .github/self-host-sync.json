@@ -1,0 +1,82 @@
+{
+	"upstreamWrangler": {
+		"$schema": "node_modules/wrangler/config-schema.json",
+		"name": "synch-api",
+		"main": "src/deploy/targets/cloudflare-community/worker.ts",
+		"compatibility_date": "2026-04-14",
+		"compatibility_flags": [
+			"nodejs_compat",
+			"enable_request_signal"
+		],
+		"build": {
+			"command": "pnpm run build:public",
+			"watch_dir": [
+				"./metadata.json",
+				"./web",
+				"./vite.config.mts",
+				"./scripts/build-public.mjs",
+				"./src/server/http/public-ui-paths.mjs"
+			]
+		},
+		"migrations": [
+			{
+				"new_sqlite_classes": [
+					"SyncCoordinator"
+				],
+				"tag": "v1"
+			}
+		],
+		"assets": {
+			"directory": "./public",
+			"html_handling": "drop-trailing-slash",
+			"not_found_handling": "none"
+		},
+		"upload_source_maps": true,
+		"rules": [
+			{
+				"type": "Text",
+				"globs": [
+					"**/*.sql"
+				],
+				"fallthrough": true
+			}
+		],
+		"durable_objects": {
+			"bindings": [
+				{
+					"class_name": "SyncCoordinator",
+					"name": "SYNC_COORDINATOR"
+				}
+			]
+		},
+		"r2_buckets": [
+			{
+				"binding": "SYNC_BLOBS",
+				"bucket_name": "synch-bucket"
+			}
+		],
+		"d1_databases": [
+			{
+				"binding": "DB",
+				"database_name": "synch-db",
+				"migrations_dir": "drizzle"
+			}
+		],
+		"vars": {
+			"SYNC_TOKEN_TTL_SECONDS": 120,
+			"VERSION_HISTORY_RETENTION_DAYS": 1
+		},
+		"triggers": {
+			"crons": [
+				"*/5 * * * *"
+			]
+		},
+		"secrets": {
+			"required": [
+				"AUTH_ALLOWED_EMAILS",
+				"BETTER_AUTH_SECRET",
+				"SYNC_TOKEN_SECRET"
+			]
+		}
+	}
+}
